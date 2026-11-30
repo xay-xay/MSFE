@@ -1,0 +1,132 @@
+# -*- coding: utf-8 -*-
+"""Python 端数据集生成（替代 OptiSystem）：AWGN 符号级复接收符号 -> MSFE 特征，按单元落盘 .npz。
+
+规格（与《MSFE仿真复现计划.md》§4 一致）：
+  - 每个 (M, SNR) 单元：N_PER_CELL 个独立样本 x n_sym 符号；符号 i.i.d. 均匀抽取；
+    星座归一化为单位平均功率 P_s=1；噪声 w ~ CN(0, 1/SNR_lin)，
+    即每实维方差 sigma^2 = 1/(2*SNR_lin)，SNR_lin = 10^(SNR_dB/10)。
+  - 只保存特征 F（float32, (n_samples, 1+2*Nh)），不存原始符号（同种子可复现）。
+  - 单元种子 = seed*1000003 + M*1000 + round(snr*2)，与全局顺序无关、可单点重生成。
+
+用法：
+  python -m msfe.generate                # 79 个训练/测试单元 -> data/feat
+  python -m msfe.generate --sweep        # 追加 0~25 dB 步长 0.5 扫频评估集 -> data/feat_sweep
+"""
+import argparse
+import os
+
+import numpy as np
+
+from .features import extract_features
+
+# Dataset2（论文 Table I 主数据集），步长 1 dB
+SNR_RANGES = {4: (4, 25), 8: (8, 25), 16: (10, 25), 32: (13, 25), 64: (16, 25)}
+LABEL_OF_M = {4: 2, 8: 3, 16: 4, 32: 5, 64: 6, 128: 7, 256: 8}
+N_PER_CELL = 500                 # 每 (格式, SNR) 单元样本数
+SPLIT = (350, 100, 50)           # train/test/val（70/20/10 分层）
+N_PER_SWEEP = 200                # 扫频集每点样本数
+SWEEP_STEP = 0.5
+SWEEP_MAX = 25.0
+
+
+def cell_name(M, snr):
+    """单元文件名（特征与原始导出共用同一命名）。"""
+    return "M%d_SNR%g.npz" % (M, snr)
+
+
+def cell_seed(seed, M, snr):
+    return seed * 1000003 + M * 1000 + int(round(snr * 2))
+
+
+def constellation(M):
+    """单位平均功率星座。4/16/64/256 方型；8 为 2x4 矩形；32 为 cross。
+    比特映射对幅度类特征无影响，取自然序。"""
+    if M in (4, 16, 64, 256):
+        k = int(np.sqrt(M))
+        lev = np.arange(-(k - 1), k, 2, dtype=float)
+        ii, qq = np.meshgrid(lev, lev)
+        pts = (ii + 1j * qq).ravel()
+    elif M == 8:
+        pts = np.array([i + 1j * q for i in (-1, 1) for q in (-3, -1, 1, 3)])
+    elif M == 32:
+        inner = [(i, q) for i in (-3, -1, 1, 3) for q in (-3, -1, 1, 3)]
+        arms = ([(i, q) for i in (-5, 5) for q in (-3, -1, 1, 3)]
+                + [(i, q) for i in (-3, -1, 1, 3) for q in (-5, 5)])
+        pts = np.array([i + 1j * q for i, q in inner + arms])
+    else:
+        raise ValueError("不支持的调制阶数 M=%d" % M)
+    return pts / np.sqrt(np.mean(np.abs(pts) ** 2))
+
+
+def gen_raw_cell(M, snr_db, n_samples, n_sym, rng):
+    """一个 (n_samples, n_sym) 复接收符号块：单位功率信号 + CN(0, 1/SNR_lin)。"""
+    pts = constellation(M)
+    s = pts[rng.integers(0, len(pts), size=(n_samples, n_sym))]
+    snr = 10.0 ** (snr_db / 10.0)
+    w = (rng.standard_normal(s.shape) + 1j * rng.standard_normal(s.shape)) / np.sqrt(2.0 * snr)
+    return s + w
+
+
+def gen_cell_features(M, snr_db, n_samples, n_sym, rng, B=30, Nh=4, chunk=100):
+    """分块流式生成并提特征，返回 (n_samples, 1+2*Nh) float64。"""
+    outs = []
+    done = 0
+    while done < n_samples:
+        c = min(chunk, n_samples - done)
+        r = gen_raw_cell(M, snr_db, c, n_sym, rng)
+        outs.append(extract_features(r, B=B, Nh=Nh))
+        done += c
+    return np.concatenate(outs, axis=0)
+
+
+def sweep_snrs():
+    snr, out = 0.0, []
+    while snr <= SWEEP_MAX + 1e-9:
+        out.append(snr)
+        snr += SWEEP_STEP
+    return out
+
+
+def _gen_jobs(cfg):
+    """返回 (目标目录, [(M, snr, n_samples)]) 列表。"""
+    jobs = [(cfg.feat_dir, [(M, float(s), cfg.n_per_cell)
+                            for M, (lo, hi) in SNR_RANGES.items()
+                            for s in range(lo, hi + 1)])]
+    if cfg.sweep:
+        jobs.append((cfg.feat_sweep_dir, [(M, s, cfg.n_per_sweep)
+                                          for M in SNR_RANGES
+                                          for s in sweep_snrs()]))
+    return jobs
+
+
+def main():
+    p = argparse.ArgumentParser(description="MSFE 数据集生成（Python 端，替代 OptiSystem）")
+    p.add_argument("--feat-dir", default="data/feat", help="特征单元输出目录")
+    p.add_argument("--feat-sweep-dir", default="data/feat_sweep", help="扫频特征输出目录")
+    p.add_argument("--sweep", action="store_true", help="同时生成 0.5 dB 扫频评估集")
+    p.add_argument("--B", type=int, default=30, help="直方图 bin 数")
+    p.add_argument("--Nh", type=int, default=4, help="FSD 最高谐波阶数")
+    p.add_argument("--n-sym", type=int, default=6000, help="每样本符号数")
+    p.add_argument("--n-per-cell", type=int, default=N_PER_CELL)
+    p.add_argument("--n-per-sweep", type=int, default=N_PER_SWEEP)
+    p.add_argument("--seed", type=int, default=42)
+    p.add_argument("--overwrite", action="store_true", help="已存在的单元也重新生成")
+    cfg = p.parse_args()
+
+    total = 0
+    for out_dir, cells in _gen_jobs(cfg):
+        os.makedirs(out_dir, exist_ok=True)
+        for M, snr, n in cells:
+            path = os.path.join(out_dir, cell_name(M, snr))
+            if os.path.exists(path) and not cfg.overwrite:
+                continue
+            rng = np.random.default_rng(cell_seed(cfg.seed, M, snr))
+            F = gen_cell_features(M, snr, n, cfg.n_sym, rng, B=cfg.B, Nh=cfg.Nh)
+            np.savez(path, F=F.astype(np.float32), M=M, snr=snr, n=n)
+            total += 1
+            print("[gen] %s  (%d x %d)" % (path, F.shape[0], F.shape[1]))
+    print("[done] 新生成 %d 个单元" % total)
+
+
+if __name__ == "__main__":
+    main()

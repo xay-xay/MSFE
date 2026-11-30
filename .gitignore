@@ -1,0 +1,6 @@
+__pycache__/
+*.pyc
+data/
+results/
+_page_*.txt
+_table*.png
