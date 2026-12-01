@@ -72,7 +72,7 @@ def train_model(cfg, ds, device):
     in_dim = 1 + 2 * cfg.Nh
     model = FNN(in_dim=in_dim, hidden=tuple(cfg.hidden)).to(device)
     opt = torch.optim.Adam(model.parameters(), lr=cfg.lr)
-    sched = torch.optim.lr_scheduler.ReduceLROnPlateau(opt, factor=0.5, patience=5, min_lr=1e-6)
+    sched = torch.optim.lr_scheduler.ReduceLROnPlateau(opt, factor=0.5, patience=20, min_lr=1e-5)
     lossf = nn.MSELoss()
 
     Xt = torch.tensor(X_tr, dtype=torch.float32)
@@ -187,7 +187,7 @@ def write_train_log(cfg, ds, device, best_val, last_epoch, eval_tag, table,
         "batch size: %d" % cfg.bs,
         "epochs 上限: %d, 实际: %d, 早停: %s (patience=%d)"
         % (cfg.epochs, last_epoch, "触发" if last_epoch < cfg.epochs else "未触发", cfg.patience),
-        "优化器: Adam, lr=%g, scheduler=ReduceLROnPlateau(factor=0.5, patience=5)" % cfg.lr,
+        "优化器: Adam, lr=%g, scheduler=ReduceLROnPlateau(factor=0.5, patience=20, min_lr=1e-5)" % cfg.lr,
         "seed: %d" % cfg.seed,
         "",
         "[结果]",

@@ -1,0 +1,34 @@
+==== MSFE Phase1 训练日志 ====
+时间: 2026-12-01 09:34:49
+
+[环境]
+python: 3.9.25
+torch: 2.7.0+cu118
+cuda available: True (built: 11.8)
+gpu: NVIDIA GeForce RTX 4060 Laptop GPU
+device: cuda
+platform: Windows-10-10.0.26200-SP0
+git commit: 7e16ad4
+
+[数据集]
+特征目录: data/feat（79 单元 x 500 样本）
+扫频目录: data/feat_sweep（255 点 x 200 样本）
+n_sym=6000  B=30  Nh=4  标准化=True
+train/val/test: 27650 / 3950 / 7900
+synthetic: False
+
+[超参]
+隐藏层: [32, 8]
+batch size: 256
+epochs 上限: 500, 实际: 500, 早停: 未触发 (patience=50)
+优化器: Adam, lr=0.001, scheduler=ReduceLROnPlateau(factor=0.5, patience=20, min_lr=1e-5)
+seed: 42
+
+[结果]
+best val MSE: 1.5598e-04
+100% 识别 SNR 评估集: sweep(0.5dB)
+    4QAM: ours=  0.0 dB   paper=  0.0 dB
+    8QAM: ours=  5.5 dB   paper=  4.5 dB
+   16QAM: ours= 10.0 dB   paper=  8.0 dB
+   32QAM: ours= 13.0 dB   paper= 10.5 dB
+   64QAM: ours= 15.5 dB   paper= 13.0 dB
