@@ -19,8 +19,13 @@ import numpy as np
 
 from .features import extract_features
 
-# Dataset2（论文 Table I 主数据集），步长 1 dB
+# 论文 Table I：Dataset2（主复现）与 Dataset3（宽 SNR 范围），步长 1 dB
 SNR_RANGES = {4: (4, 25), 8: (8, 25), 16: (10, 25), 32: (13, 25), 64: (16, 25)}
+DATASET_RANGES = {
+    "dataset1": {4: (5, 25), 8: (9, 25), 16: (11, 25), 32: (14, 25), 64: (17, 25)},
+    "dataset2": SNR_RANGES,
+    "dataset3": {4: (2, 25), 8: (5, 25), 16: (7, 25), 32: (11, 25), 64: (13, 25)},
+}
 LABEL_OF_M = {4: 2, 8: 3, 16: 4, 32: 5, 64: 6, 128: 7, 256: 8}
 N_PER_CELL = 500                 # 每 (格式, SNR) 单元样本数
 SPLIT = (350, 100, 50)           # train/test/val（70/20/10 分层）
@@ -89,8 +94,9 @@ def sweep_snrs():
 
 def _gen_jobs(cfg):
     """返回 (目标目录, [(M, snr, n_samples)]) 列表。"""
+    ranges = DATASET_RANGES[cfg.dataset]
     jobs = [(cfg.feat_dir, [(M, float(s), cfg.n_per_cell)
-                            for M, (lo, hi) in SNR_RANGES.items()
+                            for M, (lo, hi) in ranges.items()
                             for s in range(lo, hi + 1)])]
     if cfg.sweep:
         jobs.append((cfg.feat_sweep_dir, [(M, s, cfg.n_per_sweep)
@@ -101,7 +107,9 @@ def _gen_jobs(cfg):
 
 def main():
     p = argparse.ArgumentParser(description="MSFE 数据集生成（Python 端，替代 OptiSystem）")
-    p.add_argument("--feat-dir", default="data/feat", help="特征单元输出目录")
+    p.add_argument("--dataset", choices=["dataset1", "dataset2", "dataset3"], default="dataset2",
+                   help="训练数据集 SNR 范围（论文 Table I）")
+    p.add_argument("--feat-dir", default=None, help="特征单元输出目录（默认 data/feat 或 data/feat_d3）")
     p.add_argument("--feat-sweep-dir", default="data/feat_sweep", help="扫频特征输出目录")
     p.add_argument("--sweep", action="store_true", help="同时生成 0.5 dB 扫频评估集")
     p.add_argument("--B", type=int, default=30, help="直方图 bin 数")
@@ -112,6 +120,9 @@ def main():
     p.add_argument("--seed", type=int, default=42)
     p.add_argument("--overwrite", action="store_true", help="已存在的单元也重新生成")
     cfg = p.parse_args()
+    if cfg.feat_dir is None:
+        cfg.feat_dir = {"dataset1": "data/feat_d1", "dataset2": "data/feat",
+                        "dataset3": "data/feat_d3"}[cfg.dataset]
 
     total = 0
     for out_dir, cells in _gen_jobs(cfg):

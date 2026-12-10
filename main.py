@@ -28,15 +28,23 @@ matplotlib.use("Agg")
 import matplotlib.pyplot as plt
 
 from msfe.dataset import build_dataset, N_PER_CELL
+from msfe.generate import DATASET_RANGES
 from msfe.features import feature_names
 from msfe.model import FNN, predict_labels
 
-PAPER_100SNR = {4: 0.0, 8: 4.5, 16: 8.0, 32: 10.5, 64: 13.0}  # 论文 headline（6000 符号, B=30）
+PAPER_100SNR = {  # 论文 headline（6000 符号, B=30, Nh=4）
+    "dataset1": {},
+    "dataset2": {4: 0.0, 8: 4.5, 16: 8.0, 32: 10.5, 64: 13.0},
+    "dataset3": {4: 0.0, 8: 4.5, 16: 11.0, 32: 11.5, 64: 13.0},
+}
 
 
 def parse_args():
     p = argparse.ArgumentParser(description="MSFE-MFR Phase1 主复现")
-    p.add_argument("--feat-dir", default="data/feat", help="特征单元目录（python -m msfe.generate 产出）")
+    p.add_argument("--dataset", choices=["dataset1", "dataset2", "dataset3"], default="dataset2",
+                   help="训练数据集 SNR 范围（论文 Table I）")
+    p.add_argument("--feat-dir", default=None,
+                   help="特征单元目录（默认 data/feat 或 data/feat_d3）")
     p.add_argument("--feat-sweep-dir", default="data/feat_sweep", help="扫频特征目录（可选）")
     p.add_argument("--synthetic", action="store_true", help="合成 AWGN 自检（不用 OptiSystem 文件）")
     p.add_argument("--B", type=int, default=30, help="直方图 bin 数")
@@ -49,7 +57,7 @@ def parse_args():
     p.add_argument("--lr", type=float, default=1e-3, help="Adam 学习率")
     p.add_argument("--seed", type=int, default=42)
     p.add_argument("--no-std", action="store_true", help="关闭特征 z-score 标准化")
-    p.add_argument("--out", default="results/phase1", help="结果输出目录")
+    p.add_argument("--out", default=None, help="结果输出目录（默认 results/phase1 或 results/phase1_d3）")
     return p.parse_args()
 
 
@@ -176,6 +184,7 @@ def write_train_log(cfg, ds, device, best_val, last_epoch, eval_tag, table,
         "git commit: %s" % commit,
         "",
         "[数据集]",
+        "训练集: %s（论文 Table I，SNR 范围 %s）" % (cfg.dataset, DATASET_RANGES[cfg.dataset]),
         "特征目录: %s（%d 单元 x %d 样本）" % (cfg.feat_dir, len(ds["test_cells"]), N_PER_CELL),
         "扫频目录: %s（%d 点 x 200 样本）" % (cfg.feat_sweep_dir, len(ds["sweep_cells"])),
         "n_sym=%d  B=%d  Nh=%d  标准化=%s" % (cfg.n_sym, cfg.B, cfg.Nh, not cfg.no_std),
@@ -241,6 +250,13 @@ def plot_fig3(cfg, model, hist, acc_by_m, out_dir):
 
 def main():
     cfg = parse_args()
+    if cfg.feat_dir is None:
+        cfg.feat_dir = {"dataset1": "data/feat_d1", "dataset2": "data/feat",
+                        "dataset3": "data/feat_d3"}[cfg.dataset]
+    if cfg.out is None:
+        cfg.out = {"dataset1": "results/phase1_d1", "dataset2": "results/phase1",
+                   "dataset3": "results/phase1_d3"}[cfg.dataset]
+    paper = PAPER_100SNR[cfg.dataset]
     set_seed(cfg.seed)
     os.makedirs(cfg.out, exist_ok=True)
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
@@ -249,7 +265,8 @@ def main():
 
     ds = build_dataset(feat_dir=cfg.feat_dir, feat_sweep_dir=cfg.feat_sweep_dir,
                        B=cfg.B, Nh=cfg.Nh, n_sym=cfg.n_sym, seed=cfg.seed,
-                       synthetic=cfg.synthetic, standardize=not cfg.no_std)
+                       synthetic=cfg.synthetic, standardize=not cfg.no_std,
+                       ranges=DATASET_RANGES[cfg.dataset])
     print("[data] train=%d val=%d test=%d cells_test=%d cells_sweep=%d"
           % (len(ds["train"][1]), len(ds["val"][1]), len(ds["test"][1]),
              len(ds["test_cells"]), len(ds["sweep_cells"])))
@@ -266,10 +283,10 @@ def main():
 
     print("\n[results] 100%% recognition SNR (%s) vs paper:" % eval_tag)
     table = {}
-    for M in sorted(PAPER_100SNR):
+    for M in sorted(paper):
         got = snr100.get(M, float("nan"))
-        table[M] = {"ours": got, "paper": PAPER_100SNR[M]}
-        print("  %3dQAM: ours=%5.1f dB   paper=%5.1f dB" % (M, got, PAPER_100SNR[M]))
+        table[M] = {"ours": got, "paper": paper[M]}
+        print("  %3dQAM: ours=%5.1f dB   paper=%5.1f dB" % (M, got, paper[M]))
 
     plot_fig3(cfg, model, hist, acc_by_m, cfg.out)
     write_train_log(cfg, ds, device, best_val, last_epoch, eval_tag, table)

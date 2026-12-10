@@ -54,8 +54,9 @@ def _scan_feat_dir(feat_dir):
 
 
 def build_dataset(feat_dir="data/feat", feat_sweep_dir="data/feat_sweep",
-                  B=30, Nh=4, n_sym=6000, seed=42, synthetic=False, standardize=True):
-    """构建 Dataset2 特征数据集。
+                  B=30, Nh=4, n_sym=6000, seed=42, synthetic=False, standardize=True,
+                  ranges=None):
+    """构建特征数据集（ranges 为论文 Table I 的 {M: (lo, hi)}，默认 Dataset2）。
 
     返回 dict:
       train/val/test: (F, y) 标准化后的特征与回归标签 m=log2(M)
@@ -63,10 +64,11 @@ def build_dataset(feat_dir="data/feat", feat_sweep_dir="data/feat_sweep",
       sweep_cells: [(M, snr, F_cell, y_cell)] 0.5 dB 扫频集（若存在/合成）
       mean/std:    标准化统计量（训练集）
     """
+    ranges = ranges or SNR_RANGES
     rng = np.random.default_rng(seed)
     F_tr, y_tr, F_va, y_va, F_te, y_te = [], [], [], [], [], []
     test_cells = []
-    for M, (lo, hi) in SNR_RANGES.items():
+    for M, (lo, hi) in ranges.items():
         y = float(LABEL_OF_M[M])
         for snr in range(lo, hi + 1):
             F = _cell_features(M, snr, feat_dir, N_PER_CELL, n_sym, B, Nh, seed, synthetic)
