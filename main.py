@@ -204,8 +204,9 @@ def write_train_log(cfg, ds, device, best_val, last_epoch, eval_tag, table,
         "100%% 识别 SNR 评估集: %s" % eval_tag,
     ]
     for M in sorted(table):
-        lines.append("  %3dQAM: ours=%5.1f dB   paper=%5.1f dB"
-                     % (M, table[M]["ours"], table[M]["paper"]))
+        ref = table[M]["paper"]
+        lines.append("  %3dQAM: ours=%5.1f dB   paper=%s"
+                     % (M, table[M]["ours"], "-" if ref is None else "%.1f dB" % ref))
     path = os.path.join(log_dir, "train_%s.log" % time.strftime("%Y%m%d_%H%M%S"))
     with open(path, "w", encoding="utf-8") as f:
         f.write("\n".join(lines) + "\n")
@@ -283,10 +284,12 @@ def main():
 
     print("\n[results] 100%% recognition SNR (%s) vs paper:" % eval_tag)
     table = {}
-    for M in sorted(paper):
+    for M in sorted(set(paper) | set(snr100)):
         got = snr100.get(M, float("nan"))
-        table[M] = {"ours": got, "paper": paper[M]}
-        print("  %3dQAM: ours=%5.1f dB   paper=%5.1f dB" % (M, got, paper[M]))
+        ref = paper.get(M)
+        table[M] = {"ours": got, "paper": ref}
+        print("  %3dQAM: ours=%5.1f dB   paper=%s"
+              % (M, got, "-" if ref is None else "%.1f dB" % ref))
 
     plot_fig3(cfg, model, hist, acc_by_m, cfg.out)
     write_train_log(cfg, ds, device, best_val, last_epoch, eval_tag, table)
