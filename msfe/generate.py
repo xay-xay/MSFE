@@ -25,6 +25,9 @@ DATASET_RANGES = {
     "dataset1": {4: (5, 25), 8: (9, 25), 16: (11, 25), 32: (14, 25), 64: (17, 25)},
     "dataset2": SNR_RANGES,
     "dataset3": {4: (2, 25), 8: (5, 25), 16: (7, 25), 32: (11, 25), 64: (13, 25)},
+    # Phase 3（4~256QAM 单网络）：论文未给 128/256 范围，按 BER 门限 -1 dB 取整假设
+    "phase3": {4: (4, 25), 8: (8, 25), 16: (10, 25), 32: (13, 25),
+               64: (16, 25), 128: (18, 25), 256: (21, 25)},
 }
 LABEL_OF_M = {4: 2, 8: 3, 16: 4, 32: 5, 64: 6, 128: 7, 256: 8}
 N_PER_CELL = 500                 # 每 (格式, SNR) 单元样本数
@@ -58,6 +61,12 @@ def constellation(M):
         arms = ([(i, q) for i in (-5, 5) for q in (-3, -1, 1, 3)]
                 + [(i, q) for i in (-3, -1, 1, 3) for q in (-5, 5)])
         pts = np.array([i + 1j * q for i, q in inner + arms])
+    elif M == 128:
+        # cross 128：12x12 网格去掉四角 2x2 块（共 16 点）
+        lev = np.arange(-11, 12, 2, dtype=float)
+        ii, qq = np.meshgrid(lev, lev)
+        keep = ~((np.abs(ii) >= 9) & (np.abs(qq) >= 9))
+        pts = (ii + 1j * qq)[keep]
     else:
         raise ValueError("不支持的调制阶数 M=%d" % M)
     return pts / np.sqrt(np.mean(np.abs(pts) ** 2))
@@ -100,15 +109,15 @@ def _gen_jobs(cfg):
                             for s in range(lo, hi + 1)])]
     if cfg.sweep:
         jobs.append((cfg.feat_sweep_dir, [(M, s, cfg.n_per_sweep)
-                                          for M in SNR_RANGES
+                                          for M in ranges
                                           for s in sweep_snrs()]))
     return jobs
 
 
 def main():
     p = argparse.ArgumentParser(description="MSFE 数据集生成（Python 端，替代 OptiSystem）")
-    p.add_argument("--dataset", choices=["dataset1", "dataset2", "dataset3"], default="dataset2",
-                   help="训练数据集 SNR 范围（论文 Table I）")
+    p.add_argument("--dataset", choices=["dataset1", "dataset2", "dataset3", "phase3"], default="dataset2",
+                   help="训练数据集 SNR 范围（论文 Table I / Phase 3 高阶）")
     p.add_argument("--feat-dir", default=None, help="特征单元输出目录（默认 data/feat 或 data/feat_d3）")
     p.add_argument("--feat-sweep-dir", default="data/feat_sweep", help="扫频特征输出目录")
     p.add_argument("--sweep", action="store_true", help="同时生成 0.5 dB 扫频评估集")
@@ -122,7 +131,7 @@ def main():
     cfg = p.parse_args()
     if cfg.feat_dir is None:
         cfg.feat_dir = {"dataset1": "data/feat_d1", "dataset2": "data/feat",
-                        "dataset3": "data/feat_d3"}[cfg.dataset]
+                        "dataset3": "data/feat_d3", "phase3": "data/feat_p3"}[cfg.dataset]
 
     total = 0
     for out_dir, cells in _gen_jobs(cfg):

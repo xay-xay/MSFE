@@ -32,17 +32,20 @@ from msfe.generate import DATASET_RANGES
 from msfe.features import feature_names
 from msfe.model import FNN, predict_labels
 
-PAPER_100SNR = {  # 论文 headline（6000 符号, B=30, Nh=4）
+PAPER_100SNR = {  # 论文 headline（Phase1/2 为 100% 识别，Phase3 为 99%）
     "dataset1": {},
     "dataset2": {4: 0.0, 8: 4.5, 16: 8.0, 32: 10.5, 64: 13.0},
     "dataset3": {4: 0.0, 8: 4.5, 16: 11.0, 32: 11.5, 64: 13.0},
+    "phase3": {4: 1.5, 8: 5.5, 16: 10.0, 32: 7.5, 64: 12.0, 128: 16.0, 256: 20.0},
 }
+NEED = {"phase3": 0.99}  # 其余数据集 100%
 
 
 def parse_args():
     p = argparse.ArgumentParser(description="MSFE-MFR Phase1 主复现")
-    p.add_argument("--dataset", choices=["dataset1", "dataset2", "dataset3"], default="dataset2",
-                   help="训练数据集 SNR 范围（论文 Table I）")
+    p.add_argument("--dataset", choices=["dataset1", "dataset2", "dataset3", "phase3"],
+                   default="dataset2",
+                   help="训练数据集 SNR 范围（论文 Table I；phase3 为 4~256QAM 高阶任务）")
     p.add_argument("--feat-dir", default=None,
                    help="特征单元目录（默认 data/feat 或 data/feat_d3）")
     p.add_argument("--feat-sweep-dir", default="data/feat_sweep", help="扫频特征目录（可选）")
@@ -118,13 +121,14 @@ def train_model(cfg, ds, device):
     return model, hist, best_val, epoch
 
 
-def cell_accuracy(model, cells, device):
+def cell_accuracy(model, cells, device, hi=6):
     """每单元识别率 -> {(M, snr): acc}。"""
     model.eval()
     acc = {}
     with torch.no_grad():
         for M, snr, F, y in cells:
-            pred = predict_labels(model(torch.tensor(F, dtype=torch.float32).to(device)).squeeze(-1))
+            pred = predict_labels(model(torch.tensor(F, dtype=torch.float32).to(device)).squeeze(-1),
+                                  hi=hi)
             acc[(M, snr)] = float((pred.cpu().numpy() == y).mean())
     return acc
 
@@ -157,7 +161,7 @@ def group_by_format(cells_acc):
     return out
 
 
-def write_train_log(cfg, ds, device, best_val, last_epoch, eval_tag, table,
+def write_train_log(cfg, ds, device, best_val, last_epoch, eval_tag, table, need=1.0,
                     log_dir="trainlog"):
     """每次训练写一份日志：数据集 / 环境 / 超参 / 结果。"""
     os.makedirs(log_dir, exist_ok=True)
@@ -171,7 +175,7 @@ def write_train_log(cfg, ds, device, best_val, last_epoch, eval_tag, table,
     gpu = torch.cuda.get_device_name(0) if cuda_avail else "N/A"
     n_tr, n_va, n_te = len(ds["train"][1]), len(ds["val"][1]), len(ds["test"][1])
     lines = [
-        "==== MSFE Phase1 训练日志 ====",
+        "==== MSFE 训练日志（%s）====" % cfg.dataset,
         "时间: %s" % time.strftime("%Y-%m-%d %H:%M:%S"),
         "",
         "[环境]",
@@ -201,7 +205,7 @@ def write_train_log(cfg, ds, device, best_val, last_epoch, eval_tag, table,
         "",
         "[结果]",
         "best val MSE: %.4e" % best_val,
-        "100%% 识别 SNR 评估集: %s" % eval_tag,
+        "识别 SNR（判据 %d%%）评估集: %s" % (round(need * 100), eval_tag),
     ]
     for M in sorted(table):
         ref = table[M]["paper"]
@@ -214,7 +218,7 @@ def write_train_log(cfg, ds, device, best_val, last_epoch, eval_tag, table,
     return path
 
 
-def plot_fig3(cfg, model, hist, acc_by_m, out_dir):
+def plot_fig3(cfg, model, hist, acc_by_m, out_dir, tag="Fig.3"):
     os.makedirs(out_dir, exist_ok=True)
     # (a) 误差曲线
     plt.figure()
@@ -223,7 +227,7 @@ def plot_fig3(cfg, model, hist, acc_by_m, out_dir):
         plt.plot(ep, hist[k], c, label=k)
     plt.yscale("log")
     plt.xlabel("epoch"); plt.ylabel("MSE")
-    plt.legend(); plt.title("Fig.3(a) Training / Validation / Test error")
+    plt.legend(); plt.title("%s(a) Training / Validation / Test error" % tag)
     plt.tight_layout(); plt.savefig(os.path.join(out_dir, "fig3a_error.png"), dpi=150); plt.close()
 
     # (b) W1 热图
@@ -233,7 +237,7 @@ def plot_fig3(cfg, model, hist, acc_by_m, out_dir):
     plt.colorbar(im, label="weight")
     plt.xticks(range(W1.shape[1]), feature_names(cfg.Nh))
     plt.ylabel("hidden neuron"); plt.xlabel("input feature F")
-    plt.title("Fig.3(b) First hidden layer weights")
+    plt.title("%s(b) First hidden layer weights" % tag)
     plt.tight_layout(); plt.savefig(os.path.join(out_dir, "fig3b_weights.png"), dpi=150); plt.close()
 
     # (c) 识别率-SNR
@@ -245,7 +249,7 @@ def plot_fig3(cfg, model, hist, acc_by_m, out_dir):
     plt.axhline(1.0, ls="--", c="k", lw=0.8)
     plt.xlabel("SNR (dB)"); plt.ylabel("recognition rate")
     plt.ylim(-0.05, 1.05); plt.legend(); plt.grid(alpha=0.3)
-    plt.title("Fig.3(c) Recognition rate vs SNR")
+    plt.title("%s(c) Recognition rate vs SNR" % tag)
     plt.tight_layout(); plt.savefig(os.path.join(out_dir, "fig3c_recognition.png"), dpi=150); plt.close()
 
 
@@ -253,11 +257,13 @@ def main():
     cfg = parse_args()
     if cfg.feat_dir is None:
         cfg.feat_dir = {"dataset1": "data/feat_d1", "dataset2": "data/feat",
-                        "dataset3": "data/feat_d3"}[cfg.dataset]
+                        "dataset3": "data/feat_d3", "phase3": "data/feat_p3"}[cfg.dataset]
     if cfg.out is None:
         cfg.out = {"dataset1": "results/phase1_d1", "dataset2": "results/phase1",
-                   "dataset3": "results/phase1_d3"}[cfg.dataset]
+                   "dataset3": "results/phase1_d3", "phase3": "results/phase3"}[cfg.dataset]
     paper = PAPER_100SNR[cfg.dataset]
+    need = NEED.get(cfg.dataset, 1.0)
+    label_hi = 8 if cfg.dataset == "phase3" else 6
     set_seed(cfg.seed)
     os.makedirs(cfg.out, exist_ok=True)
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
@@ -277,12 +283,12 @@ def main():
 
     eval_cells = ds["sweep_cells"] if ds["sweep_cells"] else ds["test_cells"]
     eval_tag = "sweep(0.5dB)" if ds["sweep_cells"] else "test(1dB)"
-    acc = cell_accuracy(model, eval_cells, device)
+    acc = cell_accuracy(model, eval_cells, device, hi=label_hi)
     acc_by_m = group_by_format(acc)
-    snr100 = snr_for_full_recognition(acc_by_m, need=1.0,
+    snr100 = snr_for_full_recognition(acc_by_m, need=need,
                                       consecutive=2 if ds["sweep_cells"] else 0)
 
-    print("\n[results] 100%% recognition SNR (%s) vs paper:" % eval_tag)
+    print("\n[results] %d%% recognition SNR (%s) vs paper:" % (round(need * 100), eval_tag))
     table = {}
     for M in sorted(set(paper) | set(snr100)):
         got = snr100.get(M, float("nan"))
@@ -291,8 +297,9 @@ def main():
         print("  %3dQAM: ours=%5.1f dB   paper=%s"
               % (M, got, "-" if ref is None else "%.1f dB" % ref))
 
-    plot_fig3(cfg, model, hist, acc_by_m, cfg.out)
-    write_train_log(cfg, ds, device, best_val, last_epoch, eval_tag, table)
+    plot_fig3(cfg, model, hist, acc_by_m, cfg.out,
+              tag="Fig.6" if cfg.dataset == "phase3" else "Fig.3")
+    write_train_log(cfg, ds, device, best_val, last_epoch, eval_tag, table, need=need)
     torch.save({"state_dict": model.state_dict(),
                 "cfg": vars(cfg),
                 "mean": ds["mean"], "std": ds["std"]},

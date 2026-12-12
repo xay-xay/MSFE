@@ -28,3 +28,9 @@ seed: 42
 [结果]
 best val MSE: 1.8693e-05
 100% 识别 SNR 评估集: sweep(0.5dB)
+  4QAM: ours=  0.0 dB   paper=-
+  8QAM: ours=  7.5 dB   paper=-
+ 16QAM: ours=  9.5 dB   paper=-
+ 32QAM: ours= 13.5 dB   paper=-
+ 64QAM: ours= 16.5 dB   paper=-
+（补记：论文正文未给出 Dataset1 的数值，此处 paper 记为 "-"；本结果由 results/phase2/d1/summary.json 回填）

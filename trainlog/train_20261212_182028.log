@@ -1,0 +1,37 @@
+==== MSFE 训练日志（phase3）====
+时间: 2026-12-12 18:20:28
+
+[环境]
+python: 3.9.25
+torch: 2.7.0+cu118
+cuda available: True (built: 11.8)
+gpu: NVIDIA GeForce RTX 4060 Laptop GPU
+device: cuda
+platform: Windows-10-10.0.26200-SP0
+git commit: b9f0542
+
+[数据集]
+训练集: phase3（论文 Table I，SNR 范围 {4: (4, 25), 8: (8, 25), 16: (10, 25), 32: (13, 25), 64: (16, 25), 128: (18, 25), 256: (21, 25)}）
+特征目录: data/feat_p3（92 单元 x 500 样本）
+扫频目录: data/feat_sweep_p3（357 点 x 200 样本）
+n_sym=10000  B=40  Nh=6  标准化=True
+train/val/test: 32200 / 4600 / 9200
+synthetic: False
+
+[超参]
+隐藏层: [32, 8]
+batch size: 256
+epochs 上限: 1000, 实际: 730, 早停: 触发 (patience=50)
+优化器: Adam, lr=0.001, scheduler=ReduceLROnPlateau(factor=0.5, patience=20, min_lr=1e-5)
+seed: 42
+
+[结果]
+best val MSE: 4.4124e-04
+识别 SNR（判据 99%）评估集: sweep(0.5dB)
+    4QAM: ours=  0.0 dB   paper=1.5 dB
+    8QAM: ours=  7.0 dB   paper=5.5 dB
+   16QAM: ours=  9.0 dB   paper=10.0 dB
+   32QAM: ours= 13.0 dB   paper=7.5 dB
+   64QAM: ours= 16.5 dB   paper=12.0 dB
+  128QAM: ours= 17.5 dB   paper=16.0 dB
+  256QAM: ours= 21.5 dB   paper=20.0 dB

@@ -148,3 +148,32 @@
 Phase 2 验收：BER 门限偏差 ≤0.42 dB（达标）；参数趋势中"B=30 饱和""符号数收益递减""Dataset1 最弱"均成立，Dataset 排序受论文自身矛盾影响未完全对齐。
 
 产物：`results/phase2/params.json`、各变体目录、`trainlog/phase2_summary_20261210.log`。命令：`python phase2.py params`。
+
+---
+
+## 7. Phase 3：高阶扩展 4~256QAM 单网络（论文 Fig.6）
+
+协议（按论文正文）：每样本 10000 符号、B=40、FSD 最高阶 Nh=6（输入 13 维）、隐藏层 32/8、判据为 **99%** 识别率；训练 SNR 范围 64QAM 及以下沿用 Dataset2，128QAM 18–25 dB、256QAM 21–25 dB 为论文未给处的假设值。数据 92 单元 ×500 样本，扫频集 357 点 ×200 样本。
+
+| 格式 | 本次 99% 门限 | 论文 | 偏差 |
+|---|---|---|---|
+| 4QAM | 0.0 dB | 1.5 dB | −1.5 |
+| 8QAM | 7.0 dB | 5.5 dB | +1.5 |
+| 16QAM | 9.0 dB | 10.0 dB | −1.0 |
+| 32QAM | 13.0 dB | 7.5 dB | **+5.5** |
+| 64QAM | 16.5 dB | 12.0 dB | **+4.5** |
+| 128QAM | 17.5 dB | 16.0 dB | +1.5 |
+| 256QAM | 21.5 dB | 20.0 dB | +1.5 |
+
+分析：
+
+1. **单调性与物理合理性**：本次门限随阶数单调上升（0 / 7.0 / 9.0 / 13.0 / 16.5 / 17.5 / 21.5），且 32/64/128/256QAM 的 99% 门限均低于各自 0.04 BER 门限（14.2/16.7/19.5/22.1 dB），与论文"识别门限低于 FEC 门限"的结论一致。
+2. **论文 32QAM = 7.5 dB 不可信**：该值比 32QAM 的 0.04 BER 门限（14.2 dB）低 6.7 dB，意味着一半符号已判决错误的信噪比下仍能 99% 识别；同时它低于 16QAM 的 10 dB，破坏单调性。论文正文对 4/8QAM 明确给出"高于 BER 门限 3.4/3.8 dB 的裕量"，而 7.5 dB 对应 −6.7 dB 裕量，自相矛盾。判断为论文表格/表述错误，64QAM = 12 dB 同样低于其 BER 门限 16.7 dB。
+3. 剩余 4/8/16/128/256QAM 五个点偏差 ≤1.5 dB，达到 Phase 3 验收线；128/256QAM 因训练范围下界为假设值，偏差方向一致（+1.5 dB）可用外推解释。
+
+产物：`results/phase3/`（fig3a/b/c 已按 Fig.6 命名、checkpoint、summary）、`trainlog/train_20261212_182028.log`。命令：
+
+```powershell
+python -m msfe.generate --dataset phase3 --sweep --B 40 --Nh 6 --n-sym 10000 --feat-sweep-dir data/feat_sweep_p3
+python main.py --dataset phase3 --B 40 --Nh 6 --n-sym 10000 --feat-sweep-dir data/feat_sweep_p3 --epochs 1000
+```

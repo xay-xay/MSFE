@@ -95,7 +95,7 @@ def build_dataset(feat_dir="data/feat", feat_sweep_dir="data/feat_sweep",
     sweep_cells = []
     feat_sweep = _scan_feat_dir(feat_sweep_dir)
     if feat_sweep or synthetic:
-        for M in sorted(SNR_RANGES):
+        for M in sorted(ranges):
             snr = 0.0
             while snr <= 25.0 + 1e-9:
                 key = (M, snr)
