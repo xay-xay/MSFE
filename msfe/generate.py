@@ -17,7 +17,7 @@ import os
 
 import numpy as np
 
-from .features import extract_features
+from .features import extract_features, histogram_stats
 
 # 论文 Table I：Dataset2（主复现）与 Dataset3（宽 SNR 范围），步长 1 dB
 SNR_RANGES = {4: (4, 25), 8: (8, 25), 16: (10, 25), 32: (13, 25), 64: (16, 25)}
@@ -81,19 +81,28 @@ def gen_raw_cell(M, snr_db, n_samples, n_sym, rng):
     return s + w
 
 
-def gen_cell_features(M, snr_db, n_samples, n_sym, rng, B=30, Nh=4, chunk=100):
-    """分块流式生成并提特征，返回 (n_samples, 1+2*Nh) float64。"""
-    outs = []
+def gen_cell_features(M, snr_db, n_samples, n_sym, rng, B=30, Nh=4, chunk=100,
+                      with_hist=False):
+    """分块流式生成并提特征，返回 (n_samples, 1+2*Nh) float64。
+
+    with_hist=True 时额外返回原始直方图 H (n_samples, B)，供 Phase 4 消融 A2 使用。
+    """
+    outs, hist = [], []
     done = 0
     while done < n_samples:
         c = min(chunk, n_samples - done)
         r = gen_raw_cell(M, snr_db, c, n_sym, rng)
         outs.append(extract_features(r, B=B, Nh=Nh))
+        if with_hist:
+            hist.append(histogram_stats(np.abs(r), B)[0])
         done += c
-    return np.concatenate(outs, axis=0)
+    F = np.concatenate(outs, axis=0)
+    if with_hist:
+        return F, np.concatenate(hist, axis=0)
+    return F
 
 
-def sweep_snrs():
+def sweep_snrs():#产出一个固定的 SNR 网格列表
     snr, out = 0.0, []
     while snr <= SWEEP_MAX + 1e-9:
         out.append(snr)
@@ -101,7 +110,7 @@ def sweep_snrs():
     return out
 
 
-def _gen_jobs(cfg):
+def _gen_jobs(cfg):#把"数据集 + 参数"翻译成一个 任务清单 ，返回`list[tuple]` ，结构是`(out_dir输出目录, cell[(M, snr, 样本数), ...])`
     """返回 (目标目录, [(M, snr, n_samples)]) 列表。"""
     ranges = DATASET_RANGES[cfg.dataset]
     jobs = [(cfg.feat_dir, [(M, float(s), cfg.n_per_cell)
@@ -127,6 +136,8 @@ def main():
     p.add_argument("--n-per-cell", type=int, default=N_PER_CELL)
     p.add_argument("--n-per-sweep", type=int, default=N_PER_SWEEP)
     p.add_argument("--seed", type=int, default=42)
+    """python -m msfe.generate	42（int，默认值）
+    python -m msfe.generate --seed 7	7（int，命令行覆盖）"""
     p.add_argument("--overwrite", action="store_true", help="已存在的单元也重新生成")
     cfg = p.parse_args()
     if cfg.feat_dir is None:
@@ -135,14 +146,16 @@ def main():
 
     total = 0
     for out_dir, cells in _gen_jobs(cfg):
-        os.makedirs(out_dir, exist_ok=True)
+        os.makedirs(out_dir, exist_ok=True)#创建目录
         for M, snr, n in cells:
-            path = os.path.join(out_dir, cell_name(M, snr))
+            path = os.path.join(out_dir, cell_name(M, snr))#拼出该单元的文件路径，如`(16, 12.0)` →`"data/feat_p3/M16_SNR12.npz"`
             if os.path.exists(path) and not cfg.overwrite:
                 continue
-            rng = np.random.default_rng(cell_seed(cfg.seed, M, snr))
-            F = gen_cell_features(M, snr, n, cfg.n_sym, rng, B=cfg.B, Nh=cfg.Nh)
-            np.savez(path, F=F.astype(np.float32), M=M, snr=snr, n=n)
+            rng = np.random.default_rng(cell_seed(cfg.seed, M, snr))#NumPy 的随机数生成器 构造函数，为 这个单元 单独建随机流，种子由`(42, M, snr)` 决定，同种子 → 同序列。它只创建对象，不产生任何数字
+            F, H = gen_cell_features(M, snr, n, cfg.n_sym, rng, B=cfg.B, Nh=cfg.Nh,
+                                     with_hist=True)
+            np.savez(path, F=F.astype(np.float32), H=H.astype(np.float32),
+                     M=M, snr=snr, n=n)
             total += 1
             print("[gen] %s  (%d x %d)" % (path, F.shape[0], F.shape[1]))
     print("[done] 新生成 %d 个单元" % total)

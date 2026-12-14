@@ -49,6 +49,8 @@ def parse_args():
     p.add_argument("--feat-dir", default=None,
                    help="特征单元目录（默认 data/feat 或 data/feat_d3）")
     p.add_argument("--feat-sweep-dir", default="data/feat_sweep", help="扫频特征目录（可选）")
+    p.add_argument("--feat-mode", choices=["full", "noT", "T", "hist"], default="full",
+                   help="特征选择（Phase 4 消融；hist 需数据含 H 键）")
     p.add_argument("--synthetic", action="store_true", help="合成 AWGN 自检（不用 OptiSystem 文件）")
     p.add_argument("--B", type=int, default=30, help="直方图 bin 数")
     p.add_argument("--Nh", type=int, default=4, help="FSD 最高谐波阶数")
@@ -80,7 +82,7 @@ def train_model(cfg, ds, device):
     X_tr, y_tr = ds["train"]
     X_va, y_va = ds["val"]
     X_te, y_te = ds["test"]
-    in_dim = 1 + 2 * cfg.Nh
+    in_dim = X_tr.shape[1]
     model = FNN(in_dim=in_dim, hidden=tuple(cfg.hidden)).to(device)
     opt = torch.optim.Adam(model.parameters(), lr=cfg.lr)
     sched = torch.optim.lr_scheduler.ReduceLROnPlateau(opt, factor=0.5, patience=20, min_lr=1e-5)
@@ -235,7 +237,11 @@ def plot_fig3(cfg, model, hist, acc_by_m, out_dir, tag="Fig.3"):
     plt.figure(figsize=(6, 5))
     im = plt.imshow(W1, aspect="auto", cmap="viridis")
     plt.colorbar(im, label="weight")
-    plt.xticks(range(W1.shape[1]), feature_names(cfg.Nh))
+    names = feature_names(cfg.Nh)
+    if len(names) != W1.shape[1]:
+        names = (["T"] if W1.shape[1] == 1 else
+                 ["h%d" % i for i in range(W1.shape[1])])
+    plt.xticks(range(W1.shape[1]), names, rotation=90, fontsize=7)
     plt.ylabel("hidden neuron"); plt.xlabel("input feature F")
     plt.title("%s(b) First hidden layer weights" % tag)
     plt.tight_layout(); plt.savefig(os.path.join(out_dir, "fig3b_weights.png"), dpi=150); plt.close()
@@ -273,7 +279,7 @@ def main():
     ds = build_dataset(feat_dir=cfg.feat_dir, feat_sweep_dir=cfg.feat_sweep_dir,
                        B=cfg.B, Nh=cfg.Nh, n_sym=cfg.n_sym, seed=cfg.seed,
                        synthetic=cfg.synthetic, standardize=not cfg.no_std,
-                       ranges=DATASET_RANGES[cfg.dataset])
+                       ranges=DATASET_RANGES[cfg.dataset], feat_mode=cfg.feat_mode)
     print("[data] train=%d val=%d test=%d cells_test=%d cells_sweep=%d"
           % (len(ds["train"][1]), len(ds["val"][1]), len(ds["test"][1]),
              len(ds["test_cells"]), len(ds["sweep_cells"])))
