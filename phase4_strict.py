@@ -1,15 +1,19 @@
 # -*- coding: utf-8 -*-
-"""Phase 4 门限重算：比较“单格式 100%”与“查全率 + 查准率同时 100%”两种判据。
+"""Phase 4 门限的可信度复核。
 
-单格式判据（main.py 现用）：该格式样本全部判对即可（只看查全率）。
-联合判据（严格）：该格式样本全部判对，且没有任何其它格式被判成它（查全率 + 查准率 = 1），
-                并保持其后连续 2 个 0.5 dB 点也满足。
+问题：只用查全率时，"把所有样本判成同一类"也能拿满分（A3 的 8QAM@0 dB）。
+但把查准率直接折进门限又会产生不可比：查准率在低 SNR 反映的是"其它格式泄漏进本类"，
+与"本类能否被认出"（查全率）是两个不同的失效模式，混在一起会让不同配置的门限失去可比性。
+
+因此本脚本采用：
+  1) 门限仍按论文口径（查全率 100% + 连续 2 点）；
+  2) 附加门限处的查准率，< 0.5 标记为"塌缩（不可信）"；
+  3) 另给出对称指标：宏平均查全率（5 个格式召回的平均）达到 95% / 99% 的 SNR，用于跨配置比较。
 
 用法：python phase4_strict.py
 产出：results/phase4/ablation_strict.json、trainlog/phase4_strict_<date>.log
 """
 import datetime
-import glob
 import json
 import os
 
@@ -43,40 +47,37 @@ def load_ckpt(tag):
 
 
 def confusion_by_snr(model, mean, std, mode):
-    out = {s: np.zeros((5, 5)) for s in SNRS}
-    for i, M in enumerate(FMTS):
-        for s in SNRS:
-            p = os.path.join(SWEEP, "M%d_SNR%g.npz" % (M, s))
-            with np.load(p) as z:
-                F, H = z["F"].astype(np.float64), (z["H"].astype(np.float64) if "H" in z.files else None)
-            X = _select(F, H, mode)
-            X = (X - mean) / std
+    out = {}
+    for s in SNRS:
+        cm = np.zeros((5, 5))
+        for i, M in enumerate(FMTS):
+            with np.load(os.path.join(SWEEP, "M%d_SNR%g.npz" % (M, s))) as z:
+                F = z["F"].astype(np.float64)
+                H = z["H"].astype(np.float64) if "H" in z.files else None
+            X = (_select(F, H, mode) - mean) / std
             with torch.no_grad():
                 pred = predict_labels(model(torch.tensor(X, dtype=torch.float32)),
                                       lo=2, hi=6).numpy().astype(int)
             for v in pred:
-                out[s][i, v - 2] += 1
+                cm[i, v - 2] += 1
+        out[s] = cm
     return out
 
 
+def recall(cms, s, j):
+    return cms[s][j, j] / cms[s][j].sum()
+
+
+def precision(cms, s, j):
+    tot = cms[s][:, j].sum()
+    return cms[s][j, j] / tot if tot else 0.0
+
+
 def threshold(curve, consecutive=2):
-    """curve: 每点是否达标 -> 首个“连续 consecutive 点”达标的位置。"""
     for i, ok in enumerate(curve):
         if ok and all(curve[i:i + consecutive]):
             return SNRS[i]
     return float("nan")
-
-
-def thresholds(cms, prec_tol):
-    """prec_tol=None 为旧判据（只看查全率）；否则要求查准率 >= prec_tol。"""
-    res = {}
-    for j, M in enumerate(FMTS):
-        rec = [cms[s][j, j] / cms[s][j].sum() for s in SNRS]
-        prec = [cms[s][j, j] / cms[s][:, j].sum() if cms[s][:, j].sum() else 0.0 for s in SNRS]
-        ok = [(r >= 1.0 - 1e-9 and (prec_tol is None or p >= prec_tol - 1e-9))
-              for r, p in zip(rec, prec)]
-        res[M] = threshold(ok)
-    return res
 
 
 def main():
@@ -84,32 +85,48 @@ def main():
     for tag in sorted(NAMES):
         model, mean, std, mode = load_ckpt(tag)
         cms = confusion_by_snr(model, mean, std, mode)
-        rows[tag] = {"desc": NAMES[tag], "mode": mode,
-                     "old": thresholds(cms, None),
-                     "p99": thresholds(cms, 0.99),
-                     "p95": thresholds(cms, 0.95)}
-        print("[%s] old %s" % (tag, {m: rows[tag]["old"][m] for m in FMTS}))
-        print("      p99 %s" % {m: rows[tag]["p99"][m] for m in FMTS})
-        print("      p95 %s" % {m: rows[tag]["p95"][m] for m in FMTS})
+        thr, prec_at, macro = {}, {}, []
+        for j, M in enumerate(FMTS):
+            ok = [recall(cms, s, j) >= 1.0 - 1e-9 for s in SNRS]
+            t = threshold(ok)
+            thr[M] = t
+            prec_at[M] = precision(cms, t, j) if not np.isnan(t) else float("nan")
+        for s in SNRS:
+            macro.append(float(np.mean([recall(cms, s, j) for j in range(5)])))
+        def first(lvl):
+            for i, v in enumerate(macro):
+                if v >= lvl - 1e-9:
+                    return SNRS[i]
+            return float("nan")
+        rows[tag] = {"desc": NAMES[tag], "mode": mode, "thr": thr,
+                     "prec": prec_at, "m95": first(0.95), "m99": first(0.99)}
+        print("[%s] %s" % (tag, {m: (thr[m], round(prec_at[m], 2)) for m in FMTS}))
 
     os.makedirs("results/phase4", exist_ok=True)
     with open(os.path.join("results", "phase4", "ablation_strict.json"), "w",
               encoding="utf-8") as f:
         json.dump(rows, f, ensure_ascii=False, indent=1, default=float)
 
-    lines = ["==== MSFE Phase 4 门限判据对比 ====",
+    lines = ["==== MSFE Phase 4 门限可信度复核 ====",
              "时间: %s" % datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
-             "旧判据: 该格式查全率 100% + 连续 2 点；p99/p95: 追加查准率 >= 99% / 95%",
+             "门限 = 查全率 100% + 连续 2 点；括号内为该门限处的查准率（<0.50 标 † = 塌缩不可信）",
+             "宏平均 = 5 个格式查全率的平均；m95/m99 = 宏平均达到 95%/99% 的 SNR",
              "",
-             "%-4s %-16s %-30s %-30s %s" % ("#", "配置",
-                                            "旧 4/8/16/32/64Q", "p99 4/8/16/32/64Q",
-                                            "p95 4/8/16/32/64Q"),
-             "-" * 118]
-    def fmt(d):
-        return " / ".join(("%5.1f" % d[m]) if not np.isnan(d[m]) else "  —  " for m in FMTS)
+             "%-4s %-14s %-46s %6s %6s" % ("#", "配置", "门限 4/8/16/32/64Q（查准率）", "m95", "m99"),
+             "-" * 92]
+
+    def cell(M, r):
+        t, p = r["thr"][M], r["prec"][M]
+        if np.isnan(t):
+            return "  —   "
+        mark = "†" if p < 0.5 else " "
+        return "%5.1f%s" % (t, mark)
+
     for tag, r in rows.items():
-        lines.append("%-4s %-16s %-30s %-30s %s"
-                     % (tag, r["desc"], fmt(r["old"]), fmt(r["p99"]), fmt(r["p95"])))
+        body = " ".join("%s(%.2f)" % (cell(m, r), r["prec"][m]) if not np.isnan(r["thr"][m])
+                        else "  —   (--)" for m in FMTS)
+        lines.append("%-4s %-14s %-46s %6.1f %6.1f"
+                     % (tag, r["desc"], body, r["m95"], r["m99"]))
     text = "\n".join(lines)
     print("\n" + text)
     os.makedirs("trainlog", exist_ok=True)
