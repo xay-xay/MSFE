@@ -45,6 +45,7 @@ POWERS = [0, 1, 2, 3, 4, 5, 6]
 RES_CD = [0, 50, 100, 150, 200, 250, 300, 350, 400, 450, 500]
 L_IMP = 400          # Fig.7 的固定距离：5×80 km（论文设定）
 L_CAL = 480          # Fig.8 的标定距离：论文称所有格式在 ~480 km 达到 BER=0.04
+EQ_TAPS = 15         # Fig.7(b) 的数据辅助 FFE 抽头数（等效论文 DSP 链的 CMA 均衡）
 BER004 = {4: 4.86, 8: 9.21, 16: 11.15, 32: 13.78, 64: 16.67}   # Phase 2 实测 0.04 门限（dB）
 
 
@@ -177,11 +178,13 @@ def main():
             res["power"][str(P)][str(M)] = {"acc": acc, "snr_eff_db": snr, "n": n}
             print("[power] P=%+d M=%2d acc=%.3f snr_eff=%.1f" % (P, M, acc, snr), flush=True)
 
+    # 残余 CD 靠 EDC 无法完全吸收，需论文 DSP 链里的自适应均衡（CMA）才能吃掉二次相位；
+    # 0 ps/nm 处开/关均衡等价（EVM 22.7 vs 22.8 dB），故只在 Fig.7(b) 开启。
     for M in FMTS:
         sym, x, h = streams[M]
         eo = propagate(x, L_IMP, 0.0, hz=args.hz, seed=int(500 + M))
         for rc in RES_CD:
-            rx = receive(eo, h, sym, L_IMP, res_cd=float(rc))
+            rx = receive(eo, h, sym, L_IMP, res_cd=float(rc), eq_taps=EQ_TAPS)
             acc, n = accuracy(rx, sym, mean, std, model, M)
             snr = -evm_db(rx, sym[:len(rx)])
             res["rescd"].setdefault(str(rc), {})[str(M)] = {"acc": acc,
@@ -222,8 +225,12 @@ def _plot(res):
         xs = [int(k) for k in res["rescd"]]
         ys = [res["rescd"][str(x)][str(M)]["acc"] for x in xs]
         ax.plot(xs, ys, "o-", color=COLORS[M], label="%dQAM" % M, lw=1.6, ms=4)
+        if "rescd_noeq" in res:
+            ys0 = [res["rescd_noeq"][str(x)][str(M)]["acc"] for x in xs]
+            ax.plot(xs, ys0, "o--", color=COLORS[M], lw=1.0, ms=3, alpha=0.65)
     ax.set_xlabel("残余色散 (ps/nm)"); ax.set_ylabel("识别率")
-    ax.set_title("Fig.7(b) 残余 CD 容限（400 km，5×80 km，0 dBm）", color="#1F3864")
+    ax.set_title("Fig.7(b) 残余 CD 容限（400 km，5×80 km，0 dBm）\n"
+                 "实线：含 FFE 均衡；虚线：仅 EDC（无均衡）", color="#1F3864", fontsize=9)
     ax.grid(alpha=0.3); ax.legend(fontsize=9); ax.set_ylim(-0.02, 1.02)
     fig.tight_layout(); fig.savefig("results/phase5/fig7b_rescd.png"); plt.close(fig)
 
@@ -242,7 +249,8 @@ def _log(res):
              "Fig.8 协议: 各格式发射 SNR 按传输需求配置，使全部格式在约 %d km 达 BER=0.04"
              % L_CAL,
              "Fig.7(a): 400 km 下扫描绝对入纤功率 0~6 dBm（各格式同功率）",
-             "Fig.7(b): 400 km、0 dBm 下扫描残余 CD 0~500 ps/nm",
+             "Fig.7(b): 400 km、0 dBm 下扫描残余 CD 0~500 ps/nm（实线含 %d 抽头数据辅助 FFE，"
+             "虚线仅 EDC）" % EQ_TAPS,
              "",
              "[入纤功率标定（%d km 处 SNR_eff 收敛到各格式 BER0.04 门限）]" % L_CAL,
              "%6s %12s %12s %12s" % ("格式", "BER0.04(dB)", "P标定(dBm)", "SNR_eff(dB)")]
@@ -252,7 +260,10 @@ def _log(res):
                      % (M, c["ber004_db"], c["p_cal_dbm"], c["snr_eff_db"]))
     lines.append("")
     for name, key, unit in (("Fig.8 距离", "dist", "km"), ("Fig.7a 功率", "power", "dBm"),
-                            ("Fig.7b 残余CD", "rescd", "ps/nm")):
+                            ("Fig.7b 残余CD（含 FFE 均衡）", "rescd", "ps/nm"),
+                            ("Fig.7b 残余CD（仅 EDC，无均衡）", "rescd_noeq", "ps/nm")):
+        if key not in res:
+            continue
         lines.append("[%s]" % name)
         lines.append("%8s %s" % (unit, " ".join("%7dQ" % m for m in FMTS)))
         for k in sorted(res[key], key=lambda v: float(v)):

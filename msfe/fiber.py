@@ -87,8 +87,32 @@ def _frac_shift(z, d):
     return np.fft.ifft(np.fft.fft(z) * np.exp(-2j * np.pi * f * d))
 
 
-def receive(eo, h, sym, L_km, res_cd=0.0):
-    """理想相干接收 + EDC（残留 CD 以补偿量失配注入）+ 匹配滤波 + 定时对齐。"""
+def equalize(z, ref, taps=15, n_train=100000):
+    """数据辅助的 T 间隔 FFE（最小二乘），等效论文 DSP 链中的 CMA 自适应均衡。
+
+    EDC 只能补偿"已知的那部分"色散，残余色散的二次相位会直接变成 ISI；只有自适应均衡器
+    能把它吃掉。这里用已知符号训练抽头（CMA 是盲的，但收敛后与数据辅助解等价），
+    输出与输入对齐（居中窗口，无额外时延）。
+    """
+    if taps <= 1:
+        return z
+    k = taps // 2
+    n = min(len(z), len(ref))
+    zp = np.concatenate([np.zeros(k, dtype=complex), z[:n], np.zeros(k, dtype=complex)])
+    tr = np.arange(min(n, n_train))
+    w = np.linalg.lstsq(np.stack([zp[tr + j] for j in range(taps)], axis=1),
+                        ref[:len(tr)], rcond=None)[0]
+    out = np.empty(n, dtype=complex)
+    step = 200000
+    for s in range(0, n, step):
+        e = min(s + step, n)
+        ii = np.arange(s, e)
+        out[s:e] = np.stack([zp[ii + j] for j in range(taps)], axis=1) @ w
+    return out
+
+
+def receive(eo, h, sym, L_km, res_cd=0.0, eq_taps=0):
+    """理想相干接收 + EDC（残留 CD 以补偿量失配注入）+ 匹配滤波 + 定时对齐 + 可选 FFE 均衡。"""
     d_comp = D_PSNM - (res_cd / L_km if L_km > 0 else 0.0)
     p = parameters()
     p.L = float(L_km) if L_km > 0 else 1.0
@@ -121,7 +145,8 @@ def receive(eo, h, sym, L_km, res_cd=0.0):
         raise RuntimeError("定时对齐失败")
     _, start, z = best
     n = min(len(z) - start, len(sym))
-    return z[start:start + n]
+    z = z[start:start + n]
+    return equalize(z, sym[:n], eq_taps) if eq_taps > 1 else z
 
 
 def evm_db(rx, ref):
